@@ -138,7 +138,28 @@ def build(kind, mid, repo, dev="cuda"):
             from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
         except ImportError:
             from lerobot.common.policies.smolvla.modeling_smolvla import SmolVLAPolicy
-        pol = SmolVLAPolicy.from_pretrained(mid).to(dev).eval()
+        try:
+            pol = SmolVLAPolicy.from_pretrained(mid)
+        except Exception:                      # 12-31: older checkpoint config ('type' missing, extra keys)
+            import dataclasses
+            import json
+            from huggingface_hub import snapshot_download
+            src = Path(snapshot_download(mid))
+            loc = Path("/tmp") / ("p3_" + mid.replace("/", "_"))
+            loc.mkdir(exist_ok=True)
+            for f in src.iterdir():
+                if f.name != "config.json" and not (loc / f.name).exists():
+                    (loc / f.name).symlink_to(f.resolve())
+            cfg = json.loads((src / "config.json").read_text())
+            Cfg = SmolVLAPolicy.config_class
+            ok_keys = {f.name for f in dataclasses.fields(Cfg)}
+            dropped = sorted(k for k in cfg if k not in ok_keys)
+            cfg = {k: v for k, v in cfg.items() if k in ok_keys}
+            cfg["type"] = "smolvla"
+            print("EdgeVLA config keys dropped:", dropped, flush=True)
+            (loc / "config.json").write_text(json.dumps(cfg))
+            pol = SmolVLAPolicy.from_pretrained(str(loc))
+        pol = pol.to(dev).eval()
         feats = pol.config.input_features
 
         def act(img, ins):
@@ -158,7 +179,12 @@ def build(kind, mid, repo, dev="cuda"):
     if kind == "prismatic":
         sys.path.insert(0, str(repo))
         from prismatic.models import load_vla
-        vla = load_vla(mid, hf_token=os.environ.get("HF_TOKEN"), load_for_training=False).to(dev).eval()
+        from huggingface_hub import snapshot_download
+        local = Path(snapshot_download(mid))           # 12-31: load_vla wants the checkpoint file of a run dir
+        pts = sorted(local.rglob("checkpoints/*.pt"))
+        if not pts:
+            raise RuntimeError(f"no checkpoints/*.pt in {mid}: {sorted(p.name for p in local.iterdir())[:8]}")
+        vla = load_vla(str(pts[-1]), hf_token=os.environ.get("HF_TOKEN"), load_for_training=False).to(dev).eval()
         vla.vision_backbone.to(dtype=vla.vision_backbone.half_precision_dtype) if hasattr(
             vla.vision_backbone, "half_precision_dtype") else None
         keys = list(getattr(vla, "norm_stats", {}) or {})
@@ -175,17 +201,18 @@ def build(kind, mid, repo, dev="cuda"):
             if (Path(repo) / sub).exists():
                 sys.path.insert(0, str(Path(repo) / sub))
         import importlib
-        ev, last = None, None
+        ev, errs = None, []
         for modname in ("experiments.robot.libero.run_libero_eval", "experiments.robot.libero.run_libero_eval_bitnet"):
             try:
                 ev = importlib.import_module(modname)
                 break
             except Exception as e:      # LIBERO itself is not installed: only the config class is needed
-                last = e
+                errs.append(f"{modname.split('.')[-1]}: {type(e).__name__}: {e}")
+        last = " | ".join(errs)
         ou = importlib.import_module("experiments.robot.openvla_utils")
         Cfg = getattr(ev, "GenerateConfig", None) if ev else None
         if Cfg is None:
-            raise RuntimeError(f"GenerateConfig not importable ({type(last).__name__}: {last})"[:250])
+            raise RuntimeError(f"GenerateConfig not importable ({last})"[:300])
         cfg = Cfg()
         over = dict(pretrained_checkpoint=mid, task_suite_name="libero_spatial", use_proprio=True,
                     num_images_in_input=2, use_film=False, use_pro_version=True, model_family=getattr(
