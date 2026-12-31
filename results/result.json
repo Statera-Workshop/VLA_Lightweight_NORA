@@ -1,0 +1,17 @@
+{
+ "name": "vla_nora",
+ "group": "VLA_A",
+ "stage": "S-infer",
+ "verdict": "pass",
+ "reason": "finite, repeatable, input-dependent",
+ "metric": "inference checks passed (finite, repeatable, input-dependent)",
+ "value": 3.0,
+ "chance": 3.0,
+ "first10_loss": null,
+ "last10_loss": null,
+ "gpu_h": 0.053,
+ "gpu": "0",
+ "seed": 777,
+ "date": "2026-12-31 08:54",
+ "notes": "NORA (Hung et al. 2025), Qwen2.5-VL 3B + FAST action tokens, pre-trained (OXE), unnorm bridge_orig; weights declare-lab/nora; code https://github.com/declare-lab/nora; action shape (1, 7), first action [0.0026, -0.0211, 0.0037, 0.0005, -0.016, -0.0017, 1.0]; seed 777"
+}
