@@ -172,6 +172,25 @@ def build(kind, mid, repo, dev="cuda"):
                 else:
                     batch[k] = torch.zeros((1,) + shp, device=dev)
             batch["task"] = [ins]
+            # 01-02: current LeRobot expects tokenised language in the batch (done by its pre-processor)
+            tk = None
+            for path in ("model.vlm_with_expert.processor.tokenizer", "model.vlm_with_expert.processor",
+                         "language_tokenizer"):
+                o = pol
+                try:
+                    for part in path.split("."):
+                        o = getattr(o, part)
+                    tk = o
+                    break
+                except AttributeError:
+                    continue
+            if tk is None:
+                from transformers import AutoTokenizer
+                tk = AutoTokenizer.from_pretrained(pol.config.vlm_model_name)
+            enc = tk([ins + "\n"], padding="max_length", truncation=True, return_tensors="pt",
+                     max_length=getattr(pol.config, "tokenizer_max_length", 48))
+            batch["observation.language.tokens"] = enc["input_ids"].to(dev)
+            batch["observation.language.attention_mask"] = enc["attention_mask"].bool().to(dev)
             pol.reset()
             with torch.no_grad():
                 return pol.select_action(batch).float().cpu().numpy()[0]
@@ -220,6 +239,20 @@ def build(kind, mid, repo, dev="cuda"):
         for k, v in over.items():
             if hasattr(cfg, k):
                 setattr(cfg, k, v)
+        import functools
+        import transformers as _T
+        for cls_name in ("AutoConfig", "AutoModelForVision2Seq", "AutoModelForImageTextToText", "AutoProcessor",
+                         "AutoImageProcessor", "AutoModelForCausalLM"):     # 01-02: official repo code of the
+            cls_ = getattr(_T, cls_name, None)                               # checkpoint (read), as the authors' run
+            if cls_ is not None and not getattr(cls_.from_pretrained, "_p3", False):
+                orig = cls_.from_pretrained.__func__
+
+                @functools.wraps(orig)
+                def fp(c, *args, _orig=orig, **kw):
+                    kw.setdefault("trust_remote_code", True)
+                    return _orig(c, *args, **kw)
+                fp._p3 = True
+                cls_.from_pretrained = classmethod(fp)
         model = ou.get_vla(cfg)
         processor = ou.get_processor(cfg) if hasattr(ou, "get_processor") else None
         llm_dim = getattr(model, "llm_dim", 896)
